@@ -131,6 +131,60 @@ def format_row(comp: dict, razon_social: str) -> list:
     return row
 
 
+# Margen a cada lado del rango pedido. Cubre el borde de un chunk y cualquier
+# diferencia de zona horaria; NO alcanza para tapar una respuesta de otro año.
+MARGEN_RANGO_DIAS = 2
+
+
+def _parse_fecha_arca(valor) -> "date | None":
+    """La fecha de un comprobante, o None si no se puede leer."""
+    txt = str(valor or "").strip()
+    if not txt:
+        return None
+    for fmt in ("%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y"):
+        try:
+            return datetime.strptime(txt, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def filtrar_por_rango(comprobantes, desde: date, hasta: date,
+                      margen_dias: int = MARGEN_RANGO_DIAS):
+    """
+    Separa lo que de verdad cae en el rango que se pidió.
+
+    Devuelve (dentro, fuera, sin_fecha).
+
+    POR QUÉ EXISTE: el 23/12/2026, estrenando un proyecto nuevo de Afip SDK, la
+    API contestó siempre los mismos 2 comprobantes de ejemplo (02/08/2023 y
+    09/10/2023, mismo CAE e importe) para los 10 clientes y para las dos
+    pestañas, ignorando el `fechaEmision` del pedido. El bot los escribió sin
+    chistar: 40 filas falsas en el Sheet y 16 en la app.
+
+    Pedimos un rango, así que podemos comprobar que lo que vuelve esté adentro.
+    Es la regla de siempre: lo que se puede verificar de este lado se verifica
+    antes de escribir.
+
+    Una fecha ilegible NO se descarta: se devuelve aparte y pasa igual. Perder
+    un comprobante fiscal real es peor que escribir uno con la fecha rara, que
+    además se ve.
+    """
+    lim_desde = desde - timedelta(days=margen_dias)
+    lim_hasta = hasta + timedelta(days=margen_dias)
+    dentro, fuera, sin_fecha = [], [], []
+    for comp in comprobantes:
+        f = _parse_fecha_arca(comp.get("Fecha de Emisión"))
+        if f is None:
+            sin_fecha.append(comp)
+            dentro.append(comp)
+        elif lim_desde <= f <= lim_hasta:
+            dentro.append(comp)
+        else:
+            fuera.append(comp)
+    return dentro, fuera, sin_fecha
+
+
 def date_chunks(fecha_desde: date, fecha_hasta: date, chunk_days: int):
     current = fecha_desde
     while current <= fecha_hasta:
@@ -204,14 +258,47 @@ def fetch_with_retry(token, cuit, username, password, desde_str, hasta_str, tipo
 
 
 def fetch_chunked(token, cuit, username, password, fecha_desde, fecha_hasta, tipo):
+    """
+    Trae los comprobantes del rango, en chunks, y VERIFICA que lo que vuelve
+    caiga adentro del rango que se pidió.
+
+    Lo segundo no es paranoia: el 23/12/2026, estrenando un proyecto nuevo de
+    Afip SDK, la API ignoró el filtro `fechaEmision` y devolvió siempre los
+    mismos 2 comprobantes de ejemplo de 2023 —para los 10 clientes y para las
+    dos pestañas—. Como el bot escribía lo que le daban, quedaron 40 filas
+    falsas en el Sheet y 16 en la app.
+    """
     all_comp = []
+    descartados = 0
+    sin_fecha_total = 0
     for chunk_start, chunk_end in date_chunks(fecha_desde, fecha_hasta, CHUNK_DAYS):
-        all_comp.extend(fetch_with_retry(
+        crudos = fetch_with_retry(
             token, cuit, username, password,
             chunk_start.strftime("%d/%m/%Y"),
             chunk_end.strftime("%d/%m/%Y"),
             tipo
-        ))
+        )
+        dentro, fuera, sin_fecha = filtrar_por_rango(crudos, chunk_start, chunk_end)
+        if fuera:
+            ejemplo = str(fuera[0].get("Fecha de Emisión", "?"))
+            print(f"    ⚠ {len(fuera)} comprobante(s) FUERA del rango pedido "
+                  f"(ej. {ejemplo}) → descartados")
+            descartados += len(fuera)
+        if sin_fecha:
+            print(f"    ⚠ {len(sin_fecha)} comprobante(s) con fecha ilegible → se escriben igual")
+            sin_fecha_total += len(sin_fecha)
+        all_comp.extend(dentro)
+
+    # Que TODO lo que vino esté fuera de rango no es un comprobante raro: es la
+    # API contestando cualquier cosa. Se corta fuerte para que la corrida quede
+    # roja y salga la alerta, en vez de escribir basura o —peor— no escribir
+    # nada y parecer un día sin movimientos.
+    if descartados and not all_comp:
+        raise RuntimeError(
+            f"Afip SDK devolvió {descartados} comprobante(s) y NINGUNO cae en el rango pedido "
+            f"({fecha_desde:%d/%m/%Y} - {fecha_hasta:%d/%m/%Y}). No se escribió nada. "
+            f"Suele significar que el proyecto está en modo demo o que el token es de otro proyecto."
+        )
     return all_comp
 
 
