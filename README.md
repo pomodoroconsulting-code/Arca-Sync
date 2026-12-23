@@ -49,6 +49,14 @@ Crear los siguientes secrets:
 | Secret | Descripción | Ejemplo |
 |--------|-------------|---------|
 | `AFIPSDK_TOKEN` | Token de Afip SDK | `eyJhbGc...` |
+
+> **Al cambiar de proyecto o de plan en Afip SDK** cambia el access token, y es
+> el ÚNICO secret que hay que tocar: el Sheet, las credenciales de Google, los
+> clientes y la alerta quedan igual. GitHub no deja volver a leer un secret una
+> vez guardado, así que antes de pisarlo conviene correr `python3
+> verificar_token.py` y pegar ahí el token nuevo: contesta si autentica, sin
+> gastar automatizaciones. Después, correr el workflow a mano y mirar que
+> termine en verde — eso es lo que prueba el circuito completo.
 | `SPREADSHEET_ID` | ID del Google Sheet | `1BxiMVs0XRA...` |
 | `GOOGLE_CREDENTIALS` | Contenido completo del JSON de la service account | `{"type": "service_account", ...}` |
 | `CLIENTS_JSON` | Lista de clientes en formato JSON | ver abajo |
